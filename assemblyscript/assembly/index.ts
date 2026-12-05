@@ -12,6 +12,8 @@ export enum ScenePhase { Enter = 0, Exit }
 export enum Scope { Global = 0, Chart }
 export enum NodeKind { Canvas = 0, Sprite, Image, Text, Mesh, Clone, Native, LiveText }
 export enum Layer { Background = 0, Playfield, Foreground, Hud }
+export enum TextAlignH { Left = 0, Center = 1, Right = 2 }
+export enum TextAlignV { Top = 0, Center = 1, Bottom = 2 }
 export enum Blend { Alpha = 0, Add, Multiply, Replace, Screen, Composite }
 export enum FrameFlag { Seeking = 1, Mirror = 2, Paused = 4, ReducedMotion = 8, Autoplay = 16, Practice = 32, FixedBpm = 64 }
 export enum Feature {
@@ -100,6 +102,46 @@ export function rgba(red: u8, green: u8, blue: u8, alpha: u8): u32 {
   return <u32>red | (<u32>green << 8) | (<u32>blue << 16) | (<u32>alpha << 24);
 }
 
+let s_nodeConfig: u32 = 0;
+
+/** Return a cleared node config for the requested layer and packed RGBA tint. */
+function prepareNodeConfig(layer: Layer, rgba: u32): u32 {
+  if (!s_nodeConfig) s_nodeConfig = allocate(NODE_CONFIG_BYTES, 4);
+  memory.fill(s_nodeConfig, 0, NODE_CONFIG_BYTES);
+  store<u32>(s_nodeConfig + 12, <u32>layer);
+  store<u32>(s_nodeConfig + 28, rgba);
+  return s_nodeConfig;
+}
+
+/** Create a sprite on the given layer with a texture handle and packed RGBA tint. Returns its scene-local handle. */
+export function createSpriteNode(layer: Layer, texture: i32, rgba: u32 = 0xffffffff): i32 {
+  const config = prepareNodeConfig(layer, rgba);
+  store<i32>(config + 4, texture);
+  return createNode(NodeKind.Sprite, config, NODE_CONFIG_BYTES);
+}
+
+/** Create an empty mesh on the given layer with a packed RGBA tint. Returns its scene-local handle. */
+export function createMeshNode(layer: Layer, rgba: u32 = 0xffffffff): i32 {
+  const config = prepareNodeConfig(layer, rgba);
+  return createNode(NodeKind.Mesh, config, NODE_CONFIG_BYTES);
+}
+
+/** Create text with a package font, layout box and packed RGBA tint. Returns its scene-local handle. */
+export function createTextNode(layer: Layer, fontPath: string, fontSize: f32, boxWidth: f32, boxHeight: f32,
+    initialText: string = " ", rgba: u32 = 0xffffffff): i32 {
+  const text = String.UTF8.encode(initialText);
+  const font = String.UTF8.encode(fontPath);
+  const config = prepareNodeConfig(layer, rgba);
+  store<f32>(config + 16, boxWidth);
+  store<f32>(config + 20, boxHeight);
+  store<f32>(config + 24, fontSize);
+  store<u32>(config + 32, changetype<u32>(text));
+  store<u32>(config + 36, <u32>text.byteLength);
+  store<u32>(config + 40, changetype<u32>(font));
+  store<u32>(config + 44, <u32>font.byteLength);
+  return createNode(NodeKind.Text, config, NODE_CONFIG_BYTES);
+}
+
 /** Read the initialization record supplied to mod_init. */
 export namespace Init {
   /** Read the ABI revision. */
@@ -120,7 +162,7 @@ export namespace Init {
   export function features(ptr: usize): u32 { return load<u32>(ptr + 28); }
 }
 
-/** Borrow the shared frame without allocating a per-frame typed object. */
+/** Borrow the frame passed to mod_update. Use gameplay readers only when the scene is Gameplay. */
 export namespace Frame {
   export function scene(ptr: usize): u32 { return load<u32>(ptr); }
   export function flags(ptr: usize): u32 { return load<u32>(ptr + 4); }
@@ -141,11 +183,47 @@ export namespace Frame {
   export function band(ptr: usize, index: u32): f32 { return index < 4 ? load<f32>(ptr + 64 + index * 4) : 0; }
   export function spectrum(ptr: usize, index: u32): f32 { return index < 256 ? load<f32>(ptr + 80 + index * 4) : 0; }
   export function chartTime(ptr: usize): i32 { return load<i32>(ptr + SCENE_INPUT_OFFSET); }
+  /** Read the current BPM from the gameplay frame. */
+  export function bpm(ptr: usize): f32 { return load<f32>(ptr + SCENE_INPUT_OFFSET + 4); }
   export function beat(ptr: usize): f32 { return load<f32>(ptr + SCENE_INPUT_OFFSET + 8); }
+  /** Read the gameplay scroll speed. */
+  export function speed(ptr: usize): f32 { return load<f32>(ptr + SCENE_INPUT_OFFSET + 12); }
+  /** Read the multiplier for gameplay playback. */
+  export function playbackRate(ptr: usize): f32 { return load<f32>(ptr + SCENE_INPUT_OFFSET + 16); }
+  /** Read the current score from the gameplay frame. */
+  export function score(ptr: usize): i32 { return load<i32>(ptr + SCENE_INPUT_OFFSET + 20); }
+  /** Read the current combo from the gameplay frame. */
+  export function combo(ptr: usize): i32 { return load<i32>(ptr + SCENE_INPUT_OFFSET + 24); }
+  /** Read the recollection gauge rate from the gameplay frame. */
+  export function hp(ptr: usize): f32 { return load<f32>(ptr + SCENE_INPUT_OFFSET + 28); }
+  /** Read the native camera's base field of view in degrees. */
+  export function cameraBaseFov(ptr: usize): f32 { return load<f32>(ptr + SCENE_INPUT_OFFSET + 32); }
   export function hitCount(ptr: usize): u32 { return load<u32>(ptr + SCENE_INPUT_OFFSET + 36); }
+  /** Read the global audio offset in milliseconds. */
+  export function audioOffsetMs(ptr: usize): f32 { return load<f32>(ptr + SCENE_INPUT_OFFSET + 40); }
+  /** Read gameplay centroid x, y, z or weight (indices 0 through 3), or zero for an invalid index. */
+  export function handCentroid(ptr: usize, index: u32): f32 {
+    return index < 4 ? load<f32>(ptr + SCENE_INPUT_OFFSET + 48 + index * 4) : 0;
+  }
   export function hit(ptr: usize, index: u32): usize {
     return index < min<u32>(hitCount(ptr), 64) ? ptr + SCENE_INPUT_OFFSET + 64 + index * 24 : 0;
   }
+  /** Read the note index from the hit record returned by hit. */
+  export function hitNoteIndex(hitPtr: usize): i32 { return load<i32>(hitPtr); }
+  /** Read the world x coordinate from a hit record. */
+  export function hitWorldX(hitPtr: usize): f32 { return load<f32>(hitPtr + 4); }
+  /** Read the world y coordinate from a hit record. */
+  export function hitWorldY(hitPtr: usize): f32 { return load<f32>(hitPtr + 8); }
+  /** Read the world z coordinate from a hit record. */
+  export function hitWorldZ(hitPtr: usize): f32 { return load<f32>(hitPtr + 12); }
+  /** Read the timing offset in milliseconds from a hit record. */
+  export function hitOffsetMs(hitPtr: usize): f32 { return load<f32>(hitPtr + 16); }
+  /** Read the timing group ID from a hit record. */
+  export function hitGroup(hitPtr: usize): u16 { return load<u16>(hitPtr + 20); }
+  /** Read the note kind from a hit record. */
+  export function hitKind(hitPtr: usize): u8 { return load<u8>(hitPtr + 22); }
+  /** Read the judgment code from a hit record. */
+  export function hitJudgment(hitPtr: usize): u8 { return load<u8>(hitPtr + 23); }
   export function histogram(ptr: usize, bin: u32): u32 {
     return bin < 64 ? load<u32>(ptr + SCENE_INPUT_OFFSET + 48 + bin * 4) : 0;
   }
@@ -153,6 +231,16 @@ export namespace Frame {
   export function sceneInput(ptr: usize): usize { return ptr + SCENE_INPUT_OFFSET; }
   /** Borrow ModJudgmentCounts_t when the gameplay initialization advertised JudgmentCounts. */
   export function judgmentCounts(ptr: usize): usize { return sceneInput(ptr) + 1600; }
+  /** Read the total number of notes in the scored interval when JudgmentCounts is available. */
+  export function judgmentsTotal(ptr: usize): i32 { return load<i32>(judgmentCounts(ptr)); }
+  /** Read the number of Pure judgments, including max Pure, when JudgmentCounts is available. */
+  export function judgmentsPure(ptr: usize): i32 { return load<i32>(judgmentCounts(ptr) + 4); }
+  /** Read the number of max Pure judgments when JudgmentCounts is available. */
+  export function judgmentsMaxPure(ptr: usize): i32 { return load<i32>(judgmentCounts(ptr) + 8); }
+  /** Read the number of Far judgments when JudgmentCounts is available. */
+  export function judgmentsFar(ptr: usize): i32 { return load<i32>(judgmentCounts(ptr) + 12); }
+  /** Read the number of Lost judgments when JudgmentCounts is available. */
+  export function judgmentsLost(ptr: usize): i32 { return load<i32>(judgmentCounts(ptr) + 16); }
 }
 
 /** Own one guest command buffer and recycle it across frames. */
@@ -206,11 +294,77 @@ export class CommandWriter {
     return true;
   }
 
+  /** Append a camera pose from nine column-major f32s at basisPtr. A zero plane keeps the native plane. */
+  camera(px: f32, py: f32, pz: f32, fovOffset: f32, basisPtr: usize,
+      nearPlane: f32 = 0, farPlane: f32 = 0, tiltScale: f32 = 1, mode: CameraMode = CameraMode.WorldOffset): bool {
+    const at = this.cameraPose(px, py, pz, fovOffset, nearPlane, farPlane, tiltScale, mode);
+    if (!at) return false;
+    memory.copy(at + 16, basisPtr, 36);
+    return true;
+  }
+
+  /** Append a camera pose with a column-major Ry * Rx * Rz basis from yaw, pitch and roll in radians. */
+  cameraEuler(px: f32, py: f32, pz: f32, fovOffset: f32, pitch: f32, yaw: f32, roll: f32,
+      nearPlane: f32 = 0, farPlane: f32 = 0, tiltScale: f32 = 1, mode: CameraMode = CameraMode.WorldOffset): bool {
+    const at = this.cameraPose(px, py, pz, fovOffset, nearPlane, farPlane, tiltScale, mode);
+    if (!at) return false;
+    const sx = Mathf.sin(pitch), cx = Mathf.cos(pitch);
+    const sy = Mathf.sin(yaw), cy = Mathf.cos(yaw);
+    const sz = Mathf.sin(roll), cz = Mathf.cos(roll);
+    store<f32>(at + 16, cy * cz + sy * sx * sz);
+    store<f32>(at + 20, cx * sz);
+    store<f32>(at + 24, cy * sx * sz - sy * cz);
+    store<f32>(at + 28, sy * sx * cz - cy * sz);
+    store<f32>(at + 32, cx * cz);
+    store<f32>(at + 36, sy * sz + cy * sx * cz);
+    store<f32>(at + 40, sy * cx);
+    store<f32>(at + 44, -sx);
+    store<f32>(at + 48, cy * cx);
+    return true;
+  }
+
+  /** Write the position, FOV offset in degrees, frustum, tilt scale and mode. Returns the payload address or zero. */
+  private cameraPose(px: f32, py: f32, pz: f32, fovOffset: f32,
+      nearPlane: f32, farPlane: f32, tiltScale: f32, mode: CameraMode): usize {
+    const at = this.command(Opcode.Camera, 68);
+    if (!at) return 0;
+    store<f32>(at, px); store<f32>(at + 4, py); store<f32>(at + 8, pz);
+    store<f32>(at + 12, fovOffset);
+    store<f32>(at + 52, nearPlane);
+    store<f32>(at + 56, farPlane);
+    store<f32>(at + 60, tiltScale);
+    store<u32>(at + 64, <u32>mode);
+    return at;
+  }
+
+  /** Append a node shader binding with optional texture handles and Repeat or StraightAlpha flags. */
+  bindShader(handle: i32, shader: i32, tex0: i32 = 0, tex1: i32 = 0, flags: u32 = 0): bool {
+    const at = this.command(Opcode.BindShader, 20);
+    if (!at) return false;
+    store<i32>(at, handle);
+    store<i32>(at + 4, shader);
+    store<i32>(at + 8, tex0);
+    store<i32>(at + 12, tex1);
+    store<u32>(at + 16, flags);
+    return true;
+  }
+
   /** Write an already-resolved shader uniform. */
   uniform(shader: i32, slotId: i32, x: f32, y: f32 = 0, z: f32 = 0, w: f32 = 0): bool {
     const at = this.command(Opcode.UniformF4, 24);
     if (!at) return false;
     store<i32>(at, shader);
+    store<i32>(at + 4, slotId);
+    store<f32>(at + 8, x); store<f32>(at + 12, y);
+    store<f32>(at + 16, z); store<f32>(at + 20, w);
+    return true;
+  }
+
+  /** Append a vec4 override for a resolved uniform slot on the bound node material. */
+  nodeUniform(handle: i32, slotId: i32, x: f32, y: f32 = 0, z: f32 = 0, w: f32 = 0): bool {
+    const at = this.command(Opcode.NodeUniformF4, 24);
+    if (!at) return false;
+    store<i32>(at, handle);
     store<i32>(at + 4, slotId);
     store<f32>(at + 8, x); store<f32>(at + 12, y);
     store<f32>(at + 16, z); store<f32>(at + 20, w);
@@ -227,6 +381,28 @@ export class CommandWriter {
     store<i32>(at, handle);
     store<u32>(at + 4, count);
     memory.copy(at + 8, changetype<usize>(utf8), count);
+    return true;
+  }
+
+  /** Append alignment, box dimensions and line spacing for a package-owned text node. */
+  textLayout(handle: i32, horizontal: u32, vertical: u32, width: f32, height: f32, lineSpacing: f32 = 0): bool {
+    const at = this.command(Opcode.TextLayout, 24);
+    if (!at) return false;
+    store<i32>(at, handle);
+    store<u32>(at + 4, horizontal);
+    store<u32>(at + 8, vertical);
+    store<f32>(at + 12, width);
+    store<f32>(at + 16, height);
+    store<f32>(at + 20, lineSpacing);
+    return true;
+  }
+
+  /** Append an absolute local Z-order for the node handle. */
+  nodeOrder(handle: i32, order: i32): bool {
+    const at = this.command(Opcode.NodeOrder, 8);
+    if (!at) return false;
+    store<i32>(at, handle);
+    store<i32>(at + 4, order);
     return true;
   }
 

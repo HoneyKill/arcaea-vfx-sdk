@@ -271,7 +271,10 @@ typedef struct VfxUniformF4_t { int32_t shader, slot; float value[4]; } VfxUnifo
 /* A vec4 slot of the bound material on a non-mesh node. */
 typedef struct VfxNodeUniformF4_t { int32_t handle, slot; float value[4]; } VfxNodeUniformF4_t;
 typedef struct VfxUniformMat4_t { int32_t shader, slot; float value[16]; } VfxUniformMat4_t;
-typedef struct VfxNodeShader_t { int32_t handle, shader, tex0, tex1; uint32_t wrap_flags; } VfxNodeShader_t;
+typedef struct VfxNodeShader_t {
+    int32_t handle, shader, tex0, tex1;
+    uint32_t wrap_flags; /**< MOD_TEXTURE_REPEAT | MOD_TEXTURE_STRAIGHT_ALPHA. */
+} VfxNodeShader_t;
 typedef struct VfxVertex3D {
     float position[3], normal[3], uv[2];
     uint32_t rgba;

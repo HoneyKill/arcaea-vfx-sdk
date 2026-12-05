@@ -94,6 +94,39 @@ GLSL 可通过 `u_srcTex` 读取输入，通过 `u_prevTex` 读取历史。客�
 
 HUD 后处理要求清单设置 `allowHudPost: true` 且玩家选择 **Full**。**Reduced Motion** 会限制镜头变化并关闭 HUD 后处理，插件可以读取 `MOD_FLAG_REDUCED_MOTION` 减少自身动画。**Off** 会停用动态演出。
 
+## Native Node Contract & Rendering Conventions
+
+进入 `Gameplay` 时，用 `find(name)`（`host_find_object`）获取这些节点的句柄。容器可整体变换或隐藏，`BindShader` 作用于节点自身的绘制器。
+
+| 节点 | 类型 | `BindShader` | 用途 |
+| --- | --- | --- | --- |
+| `camera` | `Camera`（`Node`） | 无 | 用 `CMD_CAMERA_POSE` 控制游玩镜头。 |
+| `track`、`background` | `Sprite` | 支持 | 轨道底图和背景图。 |
+| `videoBackground` | `Node` | 无 | 视频背景容器。 |
+| `hud`、`infoPanel`、`hpBar` | `Node` | 无 | 左侧 HUD、曲目信息和回忆率条各自的容器。 |
+| `skyInputLine` | `Node` | 无 | 天空输入线与其图标的共同父节点。 |
+| `skyInputSprite`、`skyInputLabel` | `Sprite` | 支持 | 天空输入线的图像和标签图像，可分别绑定着色器。 |
+| `frIndicator`、`pmIndicator` | `Sprite` | 支持 | 独立的 Full Recall 和 Pure Memory 指示图标。 |
+| `beatLines` | `Node` | 无 | 游玩区域的节拍线容器。 |
+| `track.divide12`、`track.divide23`、`track.divide34` | `Sprite` | 支持 | 标准 4K 的三条分隔线，按相邻车道编号。`divide01` 和 `divide45` 是外侧分隔线。 |
+| `track.critical1` 至 `track.critical4` | `Sprite` | 支持 | 标准 4K 的四条判定线，从左到右。`critical0` 和 `critical5` 属于外侧车道。 |
+| `track.extraLeft`、`track.extraRight`、`track.edgeExtraLeft`、`track.edgeExtraRight` | `Sprite` | 支持 | 两侧扩展车道及轨道边缘。 |
+| `combo`、`score` | `Label` | 受限 | 使用 Cocos 的字体和字形绘制管线。 |
+| `title`、`composer`、`difficultyText` | `ui::Text`（`Label` 绘制器） | 受限 | 曲名、作者和难度文字。 |
+| `jacket`、`pause` | UI 控件（`Sprite` 绘制器） | 支持 | 绑定封面或暂停按钮当前状态的绘制器。 |
+
+隐藏原生 HUD 时应同时将独立的 `combo` 设为 `visible=false`。连击归零时，原生逻辑隐藏标签并保留旧文本。自行控制显隐时只在 `Frame.combo(frame) > 0` 时显示，避免零连击时出现旧数字。
+
+原生精灵通常使用预乘 alpha，默认沿用精灵自身的混合约定。若片元着色器输出直通 alpha，在 `bindShader(handle, shader, tex0, tex1, TextureFlag.StraightAlpha)` 中指定该标志以选择相应的混合因子。绑定标志控制输出混合，纹理采样和 `v_tint` 仍遵循原生精灵的预乘约定。需要读取直通 alpha 纹理时，在 `loadTexture` 中指定 `TextureFlag.StraightAlpha`。
+
+`CMD_CAMERA_POSE` 的 `near_p` 和 `far_p` 可各自设为 `0`，以保留对应的原生裁剪面。主游玩镜头的原生值为 `1.0` 和 `10000.0`，ArcTap 镜头的原生远裁剪面为 `9000.0`。
+
+`MOD_NODE_TEXT` 的布局框以左下角为局部原点。用 `CMD_MAT4_BATCH` 放置文字时，平移量指定布局框左下角，水平和垂直对齐只改变字形在框内的位置。
+
+Cocos 在批处理时变换精灵顶点，因此精灵模板使用 `CC_PMatrix`。2D 模板传出 `v_screen`，透视游玩区域模板传出 `v_clip`，供片元着色器插值后做透视除法。 [2D 精灵模板](templates/sprite_2d.vert) · [3D 游玩区域模板](templates/playfield_3d.vert)
+
+AssemblyScript 提供 `createSpriteNode`、`createMeshNode`、`createTextNode`，以及 `CommandWriter.bindShader`、`nodeUniform`、`nodeOrder` 和 `textLayout`。文字对齐可用 `TextAlignH` 和 `TextAlignV`。`CommandWriter.camera` 读取列主序基底，`cameraEuler` 接收弧度并直接写入 `Ry * Rx * Rz`。`Frame` 提供有类型的游玩字段、累计判定和命中记录读取方法。 [AssemblyScript 接口](assemblyscript/assembly/index.ts)
+
 ## 开发与热重载
 
 Linux 和 Windows 客户端用 `--vfx-dev` 启动，可查看帧诊断，并热重载已安装或预览模块的 WASM 和通过 `MOD_SHADER_ASSET_PATHS` 加载的着色器。AssemblyScript 构建命令可加 `--watch`，脚本会在编译成功后替换输出文件。调试已安装的插件时，把输出指向游戏当前加载的模块文件。
@@ -117,3 +150,13 @@ Linux 和 Windows 客户端用 `--vfx-dev` 启动，可查看帧诊断，并热�
 ```
 
 转换模块导出 `mod_abi_version()` 和 `mod_convert()`，转换成功时 `mod_convert()` 返回 `0`。在 `mod_convert` 中调用 `host_read_asset` 读取输入归档，空路径返回以 NUL 分隔的文件名。用 `host_import_write` 写出新文件，或用 `host_import_copy` 从原归档或插件 `vfx/` 复制资源。产物可包含 AFF、音频、`songlist` 和谱面 `vfx/`，客户端将其交回原生曲包导入流程。 [转换接口](c/arcaea_mod_abi.h)
+
+## 从游戏工程导出 SDK
+
+直接使用游戏工程中的 SDK 时，在 `work_space/sdk/` 运行上面的示例构建命令。要生成可独立分发的 SDK，从游戏工程根目录使用已配置的 Linux CMake 构建目录。
+
+```sh
+cmake --build work_space/build/desktop --target arcaea_vfx_sdk
+```
+
+输出 `work_space/build/desktop/vfx-examples/arcaea-vfx-sdk.zip`，其中包含各语言接口、本文、着色器模板和 Prism Echo 源码。
